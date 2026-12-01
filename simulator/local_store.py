@@ -90,3 +90,28 @@ class LocalStore:
         with self._lock:
             self._conn.close()
     
+    def fetch_pending_batch(self, batch_size: int = 50) -> list[dict[str, Any]]:
+        """Returns up to batch_size oldest PENDING records without modifying them."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT device_id, seq_num, timestamp, temperature, battery_pct, status
+                FROM local_records
+                WHERE sync_status = ?
+                ORDER BY seq_num ASC
+                LIMIT ?
+                """,
+                (SyncStatus.PENDING.value, batch_size),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def update_sync_statuses(self, updates: list[tuple[SyncStatus, int]]) -> None:
+        """Applies per-record server ACKs atomically to the local queue."""
+        if not updates:
+            return
+        with self._lock:
+            self._conn.executemany(
+                "UPDATE local_records SET sync_status = ? WHERE seq_num = ?",
+                [(status.value, seq_num) for status, seq_num in updates],
+            )
+            self._conn.commit()
